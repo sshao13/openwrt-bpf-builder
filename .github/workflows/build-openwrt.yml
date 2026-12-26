@@ -215,6 +215,38 @@ jobs:
           make defconfig
           cat ../builder/config/kernel-post-defconfig.fragment >> .config
 
+          # Upstream feeds contain Kconfig recursive dependencies; `conf --defconfig`
+          # can intermittently drop HIDDEN symbols such as CONFIG_LUCI_LANG_zh_Hans
+          # and the luci-i18n-*-zh-cn packages it defaults to. OpenWrt's build reads
+          # .config directly as Makefile variables (rules.mk: -include $(TOPDIR)/.config),
+          # so re-asserting these hidden symbols here guarantees they are built and
+          # embedded even when Kconfig's implicit selection is unstable.
+          force_config_y() {
+            local sym
+            for sym in "$@"; do
+              sed -i -E -e "/^(# )?${sym}=/d" -e "/^# ${sym} is not set$/d" .config
+              printf '%s=y\n' "$sym" >> .config
+            done
+          }
+          force_config_y \
+            CONFIG_LUCI_LANG_zh_Hans \
+            CONFIG_PACKAGE_luci-i18n-base-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-firewall-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-attendedsysupgrade-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-statistics-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-sqm-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-irqbalance-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-https-dns-proxy-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-strongswan-swanctl-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-uhttpd-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-acl-zh-cn \
+            CONFIG_PACKAGE_kmod-rtlwifi CONFIG_PACKAGE_kmod-rtlwifi-pci \
+            CONFIG_PACKAGE_kmod-rtlwifi-usb CONFIG_PACKAGE_kmod-rtlwifi-btcoexist \
+            CONFIG_PACKAGE_kmod-mt7921-common \
+            CONFIG_PACKAGE_kmod-nf-conncount \
+            CONFIG_PACKAGE_shadow
+
           missing=0
           while IFS= read -r pkg; do
             if [[ "$pkg" == -* ]]; then
