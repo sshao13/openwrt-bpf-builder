@@ -163,15 +163,19 @@ jobs:
             "$GITHUB_WORKSPACE/builder/config/buildinfo.sh" \
             "$GITHUB_WORKSPACE/openwrt/.config"
 
-          llvm_bpf="$(sed -n '/\bllvm-bpf\b/{s|^[[:xdigit:]]*\s*\*||;p}' "$GITHUB_WORKSPACE/official-sha256sums" | head -n1)"
-          if [ -z "$llvm_bpf" ]; then
+          llvm_bpf_line="$(
+            awk '$2 ~ /^\*llvm-bpf-.*\.tar\.zst$/ && length($1) == 64 && $1 ~ /^[0-9a-f]+$/ { print; exit }' \
+              "$GITHUB_WORKSPACE/official-sha256sums"
+          )"
+          if [ -z "$llvm_bpf_line" ]; then
             echo "ERROR: prebuilt llvm-bpf archive not found in upstream sha256sums" >&2
             exit 1
           fi
+          llvm_bpf="${llvm_bpf_line#* \*}"
 
           cd "$GITHUB_WORKSPACE"
           axel -q -n8 "${prefix}/${llvm_bpf}"
-          grep -F "  *${llvm_bpf}" official-sha256sums | sha256sum -c -
+          printf '%s\n' "$llvm_bpf_line" | sha256sum -c -
           tar -xf "$llvm_bpf" -C "$GITHUB_WORKSPACE/openwrt/"
           echo "Using official prebuilt LLVM BPF toolchain: ${llvm_bpf}"
 
