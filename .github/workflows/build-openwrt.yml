@@ -226,6 +226,34 @@ jobs:
               fi
             fi
           done < ../requested-packages.txt
+
+          # HIDDEN Kconfig packages have no prompt and cannot be set directly;
+          # verify that CONFIG_LUCI_LANG_zh_Hans and the parent packages pull
+          # them into the image as expected.
+          for sym in \
+            CONFIG_LUCI_LANG_zh_Hans \
+            CONFIG_DRIVER_11AC_SUPPORT CONFIG_DRIVER_11AX_SUPPORT CONFIG_DRIVER_11BE_SUPPORT \
+            CONFIG_PACKAGE_luci-i18n-base-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-firewall-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-attendedsysupgrade-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-statistics-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-sqm-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-irqbalance-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-https-dns-proxy-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-strongswan-swanctl-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-uhttpd-zh-cn \
+            CONFIG_PACKAGE_luci-i18n-acl-zh-cn \
+            CONFIG_PACKAGE_kmod-rtlwifi CONFIG_PACKAGE_kmod-rtlwifi-pci \
+            CONFIG_PACKAGE_kmod-rtlwifi-usb CONFIG_PACKAGE_kmod-rtlwifi-btcoexist \
+            CONFIG_PACKAGE_kmod-mt7921-common \
+            CONFIG_PACKAGE_kmod-nf-conncount \
+            CONFIG_PACKAGE_shadow; do
+            if ! grep -Fqx "${sym}=y" .config; then
+              echo "ERROR: auto-selected prerequisite was not embedded: ${sym}" >&2
+              missing=1
+            fi
+          done
           [ "$missing" -eq 0 ]
 
           cp .config ../final.config
