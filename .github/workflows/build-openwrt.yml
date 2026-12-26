@@ -1,1 +1,397 @@
+name: Build OpenWrt 25.12 x86/64 BPF/BTF
 
+on:
+  schedule:
+    # Daily check for new upstream OpenWrt v25.12.x tags.
+    - cron: '17 3 * * *'
+  push:
+    branches: [main, master]
+    paths:
+      - 'config/**'
+      - 'scripts/**'
+      - 'files/**'
+      - '.github/workflows/build-openwrt.yml'
+  workflow_dispatch:
+    inputs:
+      openwrt_ref:
+        description: 'OpenWrt v25.12.x tag (auto = detect latest upstream)'
+        required: true
+        default: 'auto'
+        type: string
+      rootfs_size_mb:
+        description: 'RootFS partition size in MiB'
+        required: true
+        default: '4096'
+        type: string
+      extra_packages:
+        description: 'Additional space-separated package names'
+        required: false
+        default: ''
+        type: string
+      force_rebuild:
+        description: 'Rebuild even if this tag release already exists'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.ref }}'
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  OPENWRT_SERIES: '25.12'
+  DELETE_USELESS_FILES: 'true'
+
+jobs:
+  resolve:
+    name: Resolve latest OpenWrt 25.12.x
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.check.outputs.ref }}
+      version: ${{ steps.check.outputs.version }}
+      should_build: ${{ steps.check.outputs.should_build }}
+      reason: ${{ steps.check.outputs.reason }}
+      target_url_prefix: ${{ steps.check.outputs.target_url_prefix }}
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Detect upstream release and decide build
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          INPUT_REF: ${{ inputs.openwrt_ref || 'auto' }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild || 'false' }}
+          EVENT_NAME: ${{ github.event_name }}
+          OPENWRT_SERIES: ${{ env.OPENWRT_SERIES }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/check-latest-release.sh
+          ./scripts/check-latest-release.sh
+
+  build:
+    name: Build ${{ needs.resolve.outputs.ref }}
+    needs: resolve
+    if: needs.resolve.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      OPENWRT_REF: ${{ needs.resolve.outputs.ref }}
+      OPENWRT_VERSION: ${{ needs.resolve.outputs.version }}
+      TARGET_URL_PREFIX: ${{ needs.resolve.outputs.target_url_prefix }}
+      ROOTFS_SIZE_MB: ${{ inputs.rootfs_size_mb || '4096' }}
+      EXTRA_PACKAGES: ${{ inputs.extra_packages || '' }}
+      VERSION_DIST: '"OpenWrt-BPF-Builder"'
+      CCACHE_DIR: ${{ github.workspace }}/builder/.cache/ccache
+
+    steps:
+      - name: Maximize build space
+        if: env.DELETE_USELESS_FILES == 'true' && !cancelled()
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 6144
+          swap-size-mb: 8192
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo apt-get clean
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -y install --no-install-recommends \
+            axel autoconf automake bison build-essential ccache clang curl file flex \
+            g++ g++-multilib gawk gcc-multilib genisoimage gettext git git-core gosu \
+            libbpf-dev libdw-dev libelf-dev libncurses5-dev libssl-dev locales \
+            dwarves pv pwgen python3 python3-cryptography python3-pip \
+            python3-pyelftools python3-setuptools python3-venv qemu-utils rsync \
+            signify-openbsd subversion swig unzip wget zlib1g-dev zstd jq
+          command -v pahole
+
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Checkout OpenWrt source
+        uses: actions/checkout@v4
+        with:
+          repository: openwrt/openwrt
+          ref: ${{ needs.resolve.outputs.ref }}
+          path: openwrt
+          fetch-depth: 1
+
+      - name: Prepare cache directories
+        shell: bash
+        run: |
+          mkdir -p builder/.cache/ccache builder/.cache/dl
+
+      - name: Cache downloads and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            builder/.cache/ccache
+            builder/.cache/dl
+          key: openwrt-${{ runner.os }}-${{ needs.resolve.outputs.ref }}-${{ hashFiles('builder/config/**', 'builder/scripts/**', 'builder/files/**', 'builder/.github/workflows/build-openwrt.yml') }}
+          restore-keys: |
+            openwrt-${{ runner.os }}-${{ needs.resolve.outputs.ref }}-
+            openwrt-${{ runner.os }}-
+
+      - name: Fetch official config.buildinfo and verified prebuilt LLVM BPF
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="${TARGET_URL_PREFIX}"
+          curl -fsSL "${prefix}/config.buildinfo" -o "$GITHUB_WORKSPACE/openwrt/.config"
+          curl -fsSL "${prefix}/sha256sums" -o "$GITHUB_WORKSPACE/official-sha256sums"
+
+          chmod +x "$GITHUB_WORKSPACE/builder/config/buildinfo.sh"
+          ROOTFS_SIZE_MB="$ROOTFS_SIZE_MB" \
+          VERSION_DIST="$VERSION_DIST" \
+          VERSION_NUMBER="$OPENWRT_VERSION" \
+            "$GITHUB_WORKSPACE/builder/config/buildinfo.sh" \
+            "$GITHUB_WORKSPACE/openwrt/.config"
+
+          llvm_bpf="$(sed -n '/\bllvm-bpf\b/{s|^[[:xdigit:]]*\s*\*||;p}' "$GITHUB_WORKSPACE/official-sha256sums" | head -n1)"
+          if [ -z "$llvm_bpf" ]; then
+            echo "ERROR: prebuilt llvm-bpf archive not found in upstream sha256sums" >&2
+            exit 1
+          fi
+
+          cd "$GITHUB_WORKSPACE"
+          axel -q -n8 "${prefix}/${llvm_bpf}"
+          grep -F "  *${llvm_bpf}" official-sha256sums | sha256sum -c -
+          tar -xf "$llvm_bpf" -C "$GITHUB_WORKSPACE/openwrt/"
+          echo "Using official prebuilt LLVM BPF toolchain: ${llvm_bpf}"
+
+      - name: Update feeds and finalize .config
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          baseline_packages="$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' \
+            ../builder/config/router-packages.list | tr '\n' ' ')"
+          all_packages="$baseline_packages $EXTRA_PACKAGES"
+          printf '%s\n' $all_packages | sort -u > ../requested-packages.txt
+
+          for pkg in $all_packages; do
+            [ -n "$pkg" ] || continue
+            if [[ "$pkg" == -* ]]; then
+              sym="${pkg#-}"
+              sed -i -e "/^CONFIG_PACKAGE_${sym}=/d" \
+                -e "/^# CONFIG_PACKAGE_${sym} is not set$/d" .config
+              printf '# CONFIG_PACKAGE_%s is not set\n' "$sym" >> .config
+            else
+              sym="$pkg"
+              sed -i -e "/^CONFIG_PACKAGE_${sym}=/d" \
+                -e "/^# CONFIG_PACKAGE_${sym} is not set$/d" .config
+              printf 'CONFIG_PACKAGE_%s=y\n' "$sym" >> .config
+            fi
+          done
+
+          make defconfig
+          cat ../builder/config/kernel-post-defconfig.fragment >> .config
+
+          missing=0
+          while IFS= read -r pkg; do
+            if [[ "$pkg" == -* ]]; then
+              sym="${pkg#-}"
+              if grep -Fqx "CONFIG_PACKAGE_${sym}=y" .config; then
+                echo "ERROR: excluded package remained embedded: ${pkg#-}" >&2
+                missing=1
+              fi
+            else
+              sym="$pkg"
+              if ! grep -Fqx "CONFIG_PACKAGE_${sym}=y" .config; then
+                echo "ERROR: required package was not embedded in image: $pkg" >&2
+                missing=1
+              fi
+            fi
+          done < ../requested-packages.txt
+          [ "$missing" -eq 0 ]
+
+          cp .config ../final.config
+          echo "Embedded packages validated: $(grep -c '^CONFIG_PACKAGE_.*=y$' .config)"
+
+      - name: Inject builder files and version metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts openwrt/files
+          cp -r builder/files/. openwrt/files/
+          chmod +x openwrt/files/etc/openwrt-bpf-builder/upgrade.sh \
+                   openwrt/files/etc/uci-defaults/99-bpf-builder-tuning
+
+          build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          builder_rev="$(git -C builder rev-parse --short HEAD)"
+          {
+            echo "OPENWRT_REF=${OPENWRT_REF}"
+            echo "OPENWRT_VERSION=${OPENWRT_VERSION}"
+            echo "BUILD_DATE=${build_date}"
+            echo "BUILDER_REV=${builder_rev}"
+            echo "GITHUB_REPOSITORY=${GITHUB_REPOSITORY}"
+            echo "RELEASE_TAG=${OPENWRT_REF}"
+            printf 'RELEASE_URL=https://github.com/%s/releases/tag/%s\n' "$GITHUB_REPOSITORY" "$OPENWRT_REF"
+          } | tee artifacts/version.buildinfo > openwrt/files/etc/openwrt-bpf-builder.version
+
+          {
+            echo "BUILDER_REPO=${GITHUB_REPOSITORY}"
+            echo "OPENWRT_SERIES=${OPENWRT_SERIES}"
+          } > openwrt/files/etc/openwrt-bpf-builder.conf
+
+      - name: Build using rebuild order
+        shell: bash
+        run: |
+          set -euo pipefail
+          NPROC="$(nproc)"
+          cd openwrt
+          export CCACHE_DIR
+          export CC="ccache gcc"
+          export CXX="ccache g++"
+          mkdir -p ../builder/.cache/dl
+          rm -rf dl
+          ln -sfn "$PWD/../builder/.cache/dl" dl
+          make download -j"$NPROC" || make download -j1 V=s
+          make prepare -j"$NPROC"
+          make package/compile V=s -j"$NPROC" IGNORE_ERRORS=1
+          make package/install -j"$NPROC"
+          make target/install -j"$NPROC"
+          make package/index
+          make json_overview_image_info
+          make checksum
+
+      - name: Prepare artifact bundle and release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          cp final.config artifacts/.config
+          cp openwrt/.config artifacts/openwrt.final.config
+          kernel_config="$(find openwrt/build_dir -path '*/linux-*/linux-*/.config' | head -n1)"
+          if [ -z "$kernel_config" ]; then
+            echo "ERROR: failed to locate compiled kernel .config" >&2
+            exit 1
+          fi
+          cp "$kernel_config" artifacts/kernel.config
+          kernel_version="$(grep -m1 '^CONFIG_VERSION=' artifacts/kernel.config | cut -d= -f2 | tr -d '"')"
+          cp openwrt/bin/targets/x86/64/config.buildinfo artifacts/
+          cp openwrt/bin/targets/x86/64/feeds.buildinfo artifacts/
+          cp openwrt/bin/targets/x86/64/sha256sums artifacts/
+          cp requested-packages.txt artifacts/
+
+          tar --zstd -cf artifacts/target-packages.tar.zst \
+            -C openwrt/bin/targets/x86/64 packages
+          (cd artifacts && sha256sum target-packages.tar.zst > target-packages.tar.zst.sha256)
+
+          {
+            echo "Embedded packages : $(grep -c '^CONFIG_PACKAGE_.*=y$' openwrt/.config)"
+            echo "Matching kmods    : $(find openwrt/bin/targets/x86/64/packages -maxdepth 1 -name 'kmod-*.apk' | wc -l)"
+            echo "Kernel version    : ${kernel_version:-unknown}"
+            echo "RootFS size (MiB) : ${ROOTFS_SIZE_MB}"
+          } | tee artifacts/build-report.txt
+
+          {
+            echo "## OpenWrt ${OPENWRT_REF} — x86/64 BPF/BTF firmware"
+            echo
+            echo "Automated build from official OpenWrt sources and feeds (no third-party feeds)."
+            echo
+            echo '```'
+            cat artifacts/build-report.txt
+            echo '```'
+            echo
+            echo "### Verify the image"
+            echo '```sh'
+            echo 'sha256sum --ignore-missing -c sha256sums'
+            echo '```'
+            echo
+            echo "### Upgrade from an existing x86/64 installation"
+            echo '```sh'
+            echo "scp -O <image>.img.gz root@192.168.1.1:/tmp/"
+            echo 'ssh root@192.168.1.1'
+            echo "sysupgrade -T /tmp/<image>.img.gz"
+            echo "sysupgrade -v /tmp/<image>.img.gz"
+            echo '```'
+            echo
+            echo "On this builder's images you can also check for updates on the router with:"
+            echo '```sh'
+            echo '/etc/openwrt-bpf-builder/upgrade.sh --check'
+            echo '```'
+          } > artifacts/RELEASE_NOTES.md
+
+      - name: Validate kernel.config for DAE/BPF/BTF
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x "$GITHUB_WORKSPACE/builder/scripts/validate-kernel-config.sh"
+          "$GITHUB_WORKSPACE/builder/scripts/validate-kernel-config.sh" \
+            "$GITHUB_WORKSPACE/artifacts/kernel.config"
+
+      - name: Verify generated images and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd openwrt/bin/targets/x86/64
+          ls -lh *combined-efi.img.gz
+          sha256sum -c sha256sums
+
+      - name: Upload image bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-${{ needs.resolve.outputs.ref }}-x86-64-images
+          path: |
+            openwrt/bin/targets/x86/64/*combined-efi.img.gz
+            openwrt/bin/targets/x86/64/sha256sums
+            openwrt/bin/targets/x86/64/config.buildinfo
+            openwrt/bin/targets/x86/64/feeds.buildinfo
+          if-no-files-found: error
+
+      - name: Upload config bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-${{ needs.resolve.outputs.ref }}-config
+          path: artifacts/
+          if-no-files-found: error
+
+      - name: Upload matching target packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-${{ needs.resolve.outputs.ref }}-x86-64-target-packages
+          path: |
+            openwrt/bin/targets/x86/64/packages/
+          if-no-files-found: error
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        if: ${{ success() }}
+        with:
+          tag_name: ${{ needs.resolve.outputs.ref }}
+          name: OpenWrt ${{ needs.resolve.outputs.ref }} x86/64 BPF/BTF
+          body_path: artifacts/RELEASE_NOTES.md
+          make_latest: true
+          files: |
+            openwrt/bin/targets/x86/64/*combined-efi.img.gz
+            artifacts/sha256sums
+            artifacts/.config
+            artifacts/openwrt.final.config
+            artifacts/kernel.config
+            artifacts/config.buildinfo
+            artifacts/feeds.buildinfo
+            artifacts/requested-packages.txt
+            artifacts/version.buildinfo
+            artifacts/build-report.txt
+            artifacts/target-packages.tar.zst
+            artifacts/target-packages.tar.zst.sha256
