@@ -299,7 +299,8 @@ jobs:
           ln -sfn "$PWD/../builder/.cache/dl" dl
           make download -j"$NPROC" || make download -j1 V=s
           make prepare -j"$NPROC"
-          make package/compile V=s -j"$NPROC" IGNORE_ERRORS=1
+          make package/compile -j"$NPROC" IGNORE_ERRORS=1 || \
+            make package/compile -j1 V=s IGNORE_ERRORS=1
           make package/install -j"$NPROC"
           make target/install -j"$NPROC"
           make package/index
@@ -310,28 +311,48 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          set -x
           mkdir -p artifacts
           cp final.config artifacts/.config
           cp openwrt/.config artifacts/openwrt.final.config
-          kernel_config="$(find openwrt/build_dir -path '*/linux-*/linux-*/.config' | head -n1)"
+
+          # `-print -quit` avoids the pipefail + `head -n1` SIGPIPE (exit 141)
+          # silent failure when find traverses a large build_dir with multiple matches.
+          kernel_config="$(find openwrt/build_dir -path '*/linux-*/linux-*/.config' -print -quit)"
           if [ -z "$kernel_config" ]; then
             echo "ERROR: failed to locate compiled kernel .config" >&2
             exit 1
           fi
           cp "$kernel_config" artifacts/kernel.config
-          kernel_version="$(grep -m1 '^CONFIG_VERSION=' artifacts/kernel.config | cut -d= -f2 | tr -d '"')"
-          cp openwrt/bin/targets/x86/64/config.buildinfo artifacts/
-          cp openwrt/bin/targets/x86/64/feeds.buildinfo artifacts/
-          cp openwrt/bin/targets/x86/64/sha256sums artifacts/
+          # awk avoids pipefail propagating grep's exit 1 on a missing key.
+          kernel_version="$(awk -F'"' '/^CONFIG_VERSION=/{print $2; exit}' artifacts/kernel.config)"
+
+          for f in config.buildinfo feeds.buildinfo sha256sums; do
+            [ -f "openwrt/bin/targets/x86/64/$f" ] || {
+              echo "ERROR: missing build output: openwrt/bin/targets/x86/64/$f" >&2
+              exit 1
+            }
+            cp "openwrt/bin/targets/x86/64/$f" artifacts/
+          done
           cp requested-packages.txt artifacts/
 
+          [ -d openwrt/bin/targets/x86/64/packages ] || {
+            echo "ERROR: missing packages directory" >&2
+            exit 1
+          }
+          echo "Packaging target packages..."
           tar --zstd -cf artifacts/target-packages.tar.zst \
-            -C openwrt/bin/targets/x86/64 packages
+            -C openwrt/bin/targets/x86/64 packages || {
+              echo "ERROR: failed to create target-packages.tar.zst" >&2
+              exit 1
+            }
           (cd artifacts && sha256sum target-packages.tar.zst > target-packages.tar.zst.sha256)
 
+          embedded="$(grep -c '^CONFIG_PACKAGE_.*=y$' openwrt/.config || true)"
+          matching_kmods="$(find openwrt/bin/targets/x86/64/packages -maxdepth 1 -name 'kmod-*.apk' | wc -l)"
           {
-            echo "Embedded packages : $(grep -c '^CONFIG_PACKAGE_.*=y$' openwrt/.config)"
-            echo "Matching kmods    : $(find openwrt/bin/targets/x86/64/packages -maxdepth 1 -name 'kmod-*.apk' | wc -l)"
+            echo "Embedded packages : ${embedded}"
+            echo "Matching kmods    : ${matching_kmods}"
             echo "Kernel version    : ${kernel_version:-unknown}"
             echo "RootFS size (MiB) : ${ROOTFS_SIZE_MB}"
           } | tee artifacts/build-report.txt
