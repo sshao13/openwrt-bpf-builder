@@ -10,7 +10,8 @@
 | --- | --- | --- |
 | 版本升级 | 仅手动 `workflow_dispatch` 指定 tag | **每日自动检测 v25.12.x 最新 tag**，发现新版本自动构建并发布 Release；推送配置变更自动重建；支持手动强制重建 |
 | 网卡驱动 | 仅基础虚拟/隧道驱动 | **有线 Intel/Realtek/Broadcom/Mellanox/Solarflare/AWS/VMware 全系 + USB 网卡全系 + 主流无线驱动与固件**；同时 `CONFIG_ALL_KMODS=y` 构建全部 1196 个 kmod 供按需安装 |
-| 软件依赖 | DAE/VPN/DNS 基线 | 在原基线上补齐 **286 个经 25.12.7 官方索引逐项校验的包**：irqbalance、BBR、CAKE/SQM、nft offload、ethtool、iperf3、dig、bonding/VLAN/隧道/PPPoE 等 |
+| 软件依赖 | DAE/VPN/DNS 基线 | 在原基线上补齐 **297 个经 25.12.7 官方索引逐项校验的包**：irqbalance、BBR、CAKE/SQM、nft offload、ethtool、iperf3、dig、bonding/VLAN/隧道/PPPoE 等 |
+| 本地化 | 英文界面 / UTC | 内置 LuCI 简体中文语言包，首次启动默认设置 **中文界面（`zh_cn`）+ 北京时间（`Asia/Shanghai` / `CST-8`）** |
 | 高性能 | 基础 BPF/BTF | 增加 `-O2` 内核性能编译、高分辨率定时器、FQ-CoDel、BPF JIT 默认开启、首次启动自动调优（irqbalance + BBR + sysctl） |
 | 固件侧升级 | 无 | 内置 `upgrade.sh`（严格校验官方 Release 的 `sha256sums` + `sysupgrade -T`），支持每日检查或每日自动升级 |
 | 25.12 适配 | 针对 v25.12.5，沿用旧 LLVM 配置 | 显式启用 `CONFIG_USE_LLVM_PREBUILT`，下载官方 `llvm-bpf-21.1.6` 并校验 SHA256，修复 `set_config` 重复行问题，默认开启构建盘扩容 |
@@ -23,7 +24,7 @@
 ├── config/
 │   ├── buildinfo.sh                           # 25.12 高层构建选项（预编译 LLVM、RootFS 大小等）
 │   ├── kernel-post-defconfig.fragment         # BPF/BTF/TC/XDP 与性能内核选项
-│   └── router-packages.list                   # 286 个内嵌软件包（'-' 前缀表示排除）
+│   └── router-packages.list                   # 297 个内嵌软件包（'-' 前缀表示排除）
 ├── scripts/
 │   ├── check-latest-release.sh                # 自动解析上游最新 v25.12.x 并判断是否构建
 │   └── validate-kernel-config.sh              # 内核配置强校验（28 项必备）
@@ -100,6 +101,12 @@ tc filter show dev br-lan ingress
 ```
 
 脚本只接受本仓库 Release 中与 `sha256sums` 完全匹配的镜像，并在刷机前执行 `sysupgrade -T`。
+
+## 界面语言与时区
+
+- 固件首次启动由 `99-bpf-builder-tuning` 自动设置 LuCI 简体中文（`zh_cn`）、时区 `Asia/Shanghai`（`CST-8`），NTP 默认开启自动校时；可在 LuCI「系统 → 系统」中随时修改。
+- GitHub Actions 定时任务按 **UTC** 运行：`cron: '17 3 * * *'` 即北京时间每天 **11:17** 自动检测上游新版本，与 GitHub 网页界面的中英文显示无关。
+- 路由器端 `--install-cron` 的每日检查按路由器本地时区 **04:17** 执行。
 
 ## 驱动与 ABI 说明
 

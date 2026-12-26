@@ -55,6 +55,21 @@ shadow
 r8169-firmware
 
 # -----------------------------------------------------------------------------
+# LuCI Simplified Chinese language packs (zh-cn)
+# -----------------------------------------------------------------------------
+luci-i18n-base-zh-cn
+luci-i18n-firewall-zh-cn
+luci-i18n-package-manager-zh-cn
+luci-i18n-attendedsysupgrade-zh-cn
+luci-i18n-statistics-zh-cn
+luci-i18n-sqm-zh-cn
+luci-i18n-irqbalance-zh-cn
+luci-i18n-https-dns-proxy-zh-cn
+luci-i18n-strongswan-swanctl-zh-cn
+luci-i18n-uhttpd-zh-cn
+luci-i18n-acl-zh-cn
+
+# -----------------------------------------------------------------------------
 # Performance, packet steering, QoS and multi-core throughput
 # -----------------------------------------------------------------------------
 irqbalance

@@ -1,6 +1,13 @@
 #!/bin/sh
-# First-boot performance tuning for OpenWrt 25.12 x86/64 BPF/BTF images.
-# Runs once on first boot; all settings can be overridden by the user later.
+# First-boot localization and performance tuning for OpenWrt 25.12 x86/64
+# BPF/BTF images. Runs once on first boot; all settings can be changed later.
+
+# Simplified Chinese LuCI interface + China Standard Time (UTC+8)
+uci -q set system.@system[0].zonename='Asia/Shanghai'
+uci -q set system.@system[0].timezone='CST-8'
+uci -q commit system
+uci -q set luci.main.lang='zh_cn'
+uci -q commit luci
 
 mkdir -p /etc/sysctl.d
 cat > /etc/sysctl.d/30-bpf-builder.conf <<'EOF'
